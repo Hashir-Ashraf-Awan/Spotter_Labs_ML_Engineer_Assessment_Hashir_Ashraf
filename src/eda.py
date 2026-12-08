@@ -46,18 +46,24 @@ def main() -> None:
     short = t.distance < 150
     print(f"loads <150mi: {int(short.sum())} ({short.mean():.1%}) hold {int((outlier & short).sum())} of {int(outlier.sum())} rpm outliers")
 
+    section("quote_signal leak check")
+    cm = t[~outlier].groupby("month").apply(lambda g: g.quote_signal.corr(g.rpm), include_groups=False).round(3)
+    print("train corr(quote_signal, $/mile) by month:", {str(k): float(x) for k, x in cm.items()})
+    vm = v.groupby(v.date.dt.to_period("M")).apply(lambda g: g.quote_signal.corr(np.log(g.distance)), include_groups=False).round(3)
+    print("validation corr(quote_signal, log distance):", {str(k): float(x) for k, x in vm.items()},
+          "(train: about -0.8/+0.8 depending on month) -> quote_signal is NOT used")
+
     section("Lane coverage (validation vs train)")
     tl, vl = set(zip(t.pickup, t.delivery)), set(zip(v.pickup, v.delivery))
     unseen = np.mean([(a, b) not in tl for a, b in zip(v.pickup, v.delivery)])
     print(f"validation lanes unseen in train: {len(vl - tl)}/{len(vl)} lanes = {unseen:.1%} of validation loads")
 
     section("Drivers of rate")
-    lr = t.assign(lr=np.log(t.rpm))[["lr", "market_index", "quote_signal", "weight", "distance"]].corr().lr
+    lr = t.assign(lr=np.log(t.rpm))[["lr", "market_index", "weight", "distance"]].corr().lr
     print("log-rpm correlations:", lr.round(3).to_dict())
     print("rpm by equipment:", t.groupby("equipment").rpm.mean().round(3).to_dict())
     print("rpm by month:", {str(k): round(x, 3) for k, x in t.groupby("month").rpm.mean().items()})
     print("rpm by day-of-week:", t.groupby(t.date.dt.dayofweek).rpm.mean().round(3).to_dict())
-    print("rpm by quote_signal quintile:", t.groupby(pd.qcut(t.quote_signal, 5), observed=True).rpm.mean().round(3).values)
     print("rpm by market_index quintile:", t.groupby(pd.qcut(t.market_index, 5), observed=True).rpm.mean().round(3).values)
     print("market_index monthly mean  train:", t.groupby("month").market_index.mean().round(3).values,
           "| val:", v.groupby(v.date.dt.to_period("M")).market_index.mean().round(3).values)
@@ -91,9 +97,11 @@ def main() -> None:
     ax[0].set(title="log($/mile)")
     ax[1].hist(t.weight.abs().dropna(), bins=80, color="#064A56")
     ax[1].set(title="|weight| (spikes at 5,000 / 47,500 = clipping)")
-    qs = t.groupby(pd.qcut(t.quote_signal, 20), observed=True).agg(q=("quote_signal", "mean"), r=("rpm", "mean"))
-    ax[2].plot(qs.q, qs.r, "o-", color="#E07A5F")
-    ax[2].set(title="$/mile vs quote_signal", xlabel="quote_signal")
+    clean_t = t[~outlier]
+    by_month = clean_t.groupby("month").apply(lambda g: g.quote_signal.corr(g.rpm), include_groups=False)
+    ax[2].bar([str(m)[5:] for m in by_month.index], by_month.values, color=["#064A56" if x > 0 else "#E07A5F" for x in by_month.values])
+    ax[2].set(title="corr(quote_signal, $/mile) by month: label leak", xlabel="2025 month", ylim=(-1.05, 1.05))
+    ax[2].axhline(0, color="#9DAFB3", lw=.8)
     fig.tight_layout()
     fig.savefig(FIG / "distributions.png", dpi=130)
     plt.close(fig)

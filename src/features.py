@@ -9,6 +9,11 @@ Design rules
   unless looked up by date) and ``market=True``.
 - No city-identity features: 8 cities in validation never occur in train, so geography enters through the
   per-city lat/lon constants and distance. City/lane *residual* encodings fall back to 0 for unseen keys.
+- ``quote_signal`` is NEVER used. In train it is a copy of the label (corr with $/mile ~ +-0.96 inside every month,
+  sign flipping by month); in validation it is uncorrelated with distance (0.01). It looks great in any CV on train
+  and carries nothing on the real validation set.
+- Calendar features that a tree cannot extrapolate (month, day_of_year, day_of_month) are dropped: they were the cause
+  of the Jul-Aug fold blow-up. Time level enters via the date-level market table instead.
 """
 from __future__ import annotations
 
@@ -17,7 +22,6 @@ import pandas as pd
 from sklearn.model_selection import KFold
 
 EQUIPMENT_CODES = {"Dry Van": 0, "Reefer": 1, "Flatbed": 2}
-QUOTE_CENTER = 2.05  # quote_signal is U-shaped around this value (EDA)
 
 
 # --------------------------------------------------------------------------- target
@@ -31,14 +35,14 @@ def to_rate(pred_log_rpm: np.ndarray, df: pd.DataFrame) -> np.ndarray:
 
 # --------------------------------------------------------------------------- market table
 def daily_market_table(*frames: pd.DataFrame) -> pd.DataFrame:
-    """Date -> daily mean market_index / quote_signal, built from *feature* columns only (no labels).
+    """Date -> daily mean market_index, built from *feature* columns only (no labels).
 
     market_index barely varies within a day (std 0.025 vs 0.167 between days), so the daily mean is a
     denoised date-level covariate. Built from train+validation features, it also covers every December
     date, which lets the December chart inputs look up their market state by date.
     """
-    allrows = pd.concat([f[["date", "market_index", "quote_signal"]] for f in frames if "market_index" in f])
-    daily = allrows.groupby("date").agg(mi_daily=("market_index", "mean"), qs_daily=("quote_signal", "mean"))
+    allrows = pd.concat([f[["date", "market_index"]] for f in frames if "market_index" in f])
+    daily = allrows.groupby("date").agg(mi_daily=("market_index", "mean"))
     full = daily.reindex(pd.date_range(daily.index.min(), daily.index.max(), freq="D"))
     full = full.interpolate(limit_direction="both")
     full["mi_7d"] = full["mi_daily"].rolling(7, center=True, min_periods=1).mean()
@@ -69,11 +73,8 @@ def build_features(df: pd.DataFrame, daily: pd.DataFrame | None = None, market: 
     X["dlon"] = X["delivery_lon"] - X["pickup_lon"]
     X["coord_dist"] = np.hypot(X["dlat"], X["dlon"])
 
-    # calendar (no holiday features: EDA found no holiday effect)
+    # calendar: day-of-week only (no holiday effect; month/day-of-year are not extrapolatable by trees)
     X["dow"] = d.dt.dayofweek
-    X["month"] = d.dt.month
-    X["day_of_month"] = d.dt.day
-    X["day_of_year"] = d.dt.dayofyear
 
     if market:
         if daily is None:
@@ -84,19 +85,12 @@ def build_features(df: pd.DataFrame, daily: pd.DataFrame | None = None, market: 
         X["mi_7d"] = look["mi_7d"]
         X["mi_28d"] = look["mi_28d"]
         X["mi_change_7d"] = look["mi_change_7d"]
-        X["qs_daily"] = look["qs_daily"]
         if "market_index" in df:
             X["market_index"] = df["market_index"].fillna(look["mi_daily"])
             X["market_index_missing"] = df["market_index"].isna().astype(int)
         else:  # December chart inputs: only the date-level state is known
             X["market_index"] = look["mi_daily"]
             X["market_index_missing"] = 1
-        if "quote_signal" in df:
-            X["quote_signal"] = df["quote_signal"]
-            X["quote_dev"] = (df["quote_signal"] - QUOTE_CENTER).abs()
-        else:
-            X["quote_signal"] = look["qs_daily"]
-            X["quote_dev"] = (look["qs_daily"] - QUOTE_CENTER).abs()
     return X
 
 

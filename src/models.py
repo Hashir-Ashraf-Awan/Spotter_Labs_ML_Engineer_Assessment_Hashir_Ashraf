@@ -45,19 +45,23 @@ class LaneMedianBaseline(RPMBaseline):
 
 
 class LGBMModel:
-    """LightGBM on log($/mile). Defaults are a sane starting point, NOT tuned (tuning is the next step)."""
+    """LightGBM on log($/mile) with outlier-trimmed training. Comparison model; the structured model is the main one."""
 
     DEFAULTS = dict(n_estimators=600, learning_rate=0.03, num_leaves=31, min_child_samples=40,
                     subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=1.0,
                     objective="regression", verbose=-1, n_jobs=-1, random_state=0)
 
-    def __init__(self, daily: pd.DataFrame | None, market: bool = True, lane_enc: bool = True, **params):
-        self.daily, self.market, self.lane_enc = daily, market, lane_enc
+    def __init__(self, daily: pd.DataFrame | None, market: bool = True, lane_enc: bool = True,
+                 trim: bool = True, **params):
+        self.daily, self.market, self.lane_enc, self.trim = daily, market, lane_enc, trim
         self.params = {**self.DEFAULTS, **params}
 
     def fit(self, train: pd.DataFrame) -> "LGBMModel":
         import lightgbm as lgb
 
+        if self.trim:  # drop implausible labels (rpm <1 or >5) from TRAINING only; test rows are never dropped
+            rpm = train["posted_rate"] / train["distance"]
+            train = train[(rpm >= 1) & (rpm <= 5)]
         y = target(train)
         X = build_features(train, self.daily, self.market)
         if self.lane_enc:
